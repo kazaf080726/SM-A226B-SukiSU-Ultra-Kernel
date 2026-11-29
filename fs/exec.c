@@ -1704,7 +1704,11 @@ static int exec_binprm(struct linux_binprm *bprm)
  * sys_execve() executes a new program.
  */
 #ifdef CONFIG_KSU_SUSFS
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
+extern struct static_key_true ksu_su_compat_enabled;
+#else
 extern bool ksu_su_compat_enabled;
+#endif
 extern struct static_key_true susfs_is_sdcard_android_data_not_decrypted;
 extern bool __ksu_is_allow_uid_for_current(uid_t uid);
 extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,
@@ -1735,7 +1739,11 @@ static int do_execveat_common(int fd, struct filename *filename,
 #ifdef CONFIG_KSU_SUSFS
 	if (likely(susfs_is_current_proc_no_su()))
 		goto orig_flow;
-	if (ksu_su_compat_enabled) {
+	#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
+	if (static_branch_likely(&ksu_su_compat_enabled)) {
+#else
+	if (READ_ONCE(ksu_su_compat_enabled)) {
+#endif
 		if (static_branch_unlikely(&susfs_is_sdcard_android_data_not_decrypted))
 		is_su_session = !ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);
 	else

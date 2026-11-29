@@ -1,22 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/* KPM control surface. The runtime bridge (KernelPatch) is only available on
- * kernel 5.10+; on older kernels this translation unit is intentionally empty.
- */
-#include <linux/version.h>
-#if defined(CONFIG_KPM) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
 /* Both built-in and LKM modes use the same KernelPatch kernel-only bridge.
  * The public extension ioctl and ksu_kpm_cmd layout are unchanged.
  */
-#include <linux/errno.h>
-#include <linux/slab.h>
-#include <linux/string.h>
-#include <linux/uaccess.h>
-#include <linux/kernel.h>
-#ifdef CONFIG_ARM64
-#include <asm/ptrace.h>
-#endif
-#include "kpm.h"
-#include "compact.h"
 #include "bridge.h"
 
 #define KPM_NAME_LEN 32
@@ -39,6 +24,9 @@ long __nocfi sukisu_kpm_bridge(unsigned long op, unsigned long a1, unsigned long
         fn = (handler_t)find_kernel_symbol_exact("__arm64_sys_truncate");
         if (!fn) fn = (handler_t)find_kernel_symbol_exact("__arm64_sys_truncate.cfi_jt");
         if (!fn) fn = (handler_t)find_kernel_symbol_exact("__arm64_sys_truncate.cfi");
+        /* 3.10 - 4.16 arm64 still exports the plain sys_* entry. */
+        if (!fn) fn = (handler_t)find_kernel_symbol_exact("sys_truncate");
+        if (!fn) fn = (handler_t)find_kernel_symbol_exact("SyS_truncate");
         if (!fn) return -EOPNOTSUPP;
         WRITE_ONCE(handler, fn);
     }
@@ -112,6 +100,58 @@ out:
     return rc;
 }
 
+static int handle_kpm_commands(const struct ksu_kpm_cmd *cmd)
+{
+    char *name, *buf;
+    long rc;
+    size_t size = SUKISU_KPM_OUTPUT_MAX;
+
+    if (!cmd->arg1 || !cmd->arg2) return -EINVAL;
+    name = kzalloc(KPM_NAME_LEN + size, GFP_KERNEL);
+    if (!name) return -ENOMEM;
+    buf = name + KPM_NAME_LEN;
+
+    rc = copy_string(name, u64_to_user_ptr(cmd->arg1), KPM_NAME_LEN, false);
+    if (!rc) {
+        rc = sukisu_kpm_bridge(SUKISU_KPM_COMMANDS, (unsigned long)name,
+                               (unsigned long)buf, size, 0);
+        if (rc >= 0) {
+            long length = rc;
+            rc = copy_output(u64_to_user_ptr(cmd->arg2), buf, length, size);
+            if (!rc) rc = length;
+        }
+    }
+    kfree(name);
+    return rc;
+}
+
+static int handle_kpm_control_out(const struct ksu_kpm_cmd *cmd)
+{
+    struct ksu_kpm_control_out_cmd ctl;
+    char *name, *args;
+    long rc;
+    size_t outlen;
+
+    if (!cmd->arg1 || !cmd->arg2) return -EINVAL;
+    if (copy_from_user(&ctl, u64_to_user_ptr(cmd->arg2), sizeof(ctl))) return -EFAULT;
+    if (ctl.outlen > SUKISU_KPM_OUTPUT_MAX) return -EINVAL;
+    if (ctl.outlen && !ctl.out) return -EINVAL;
+    outlen = ctl.outlen;
+
+    name = kzalloc(KPM_NAME_LEN + KPM_ARGS_LEN, GFP_KERNEL);
+    if (!name) return -ENOMEM;
+    args = name + KPM_NAME_LEN;
+
+    rc = copy_string(name, u64_to_user_ptr(cmd->arg1), KPM_NAME_LEN, false);
+    if (!rc) rc = copy_string(args, u64_to_user_ptr(ctl.args), KPM_ARGS_LEN, true);
+    if (!rc) {
+        rc = sukisu_kpm_bridge(SUKISU_KPM_CONTROL, (unsigned long)name,
+                               (unsigned long)args, ctl.out, outlen);
+    }
+    kfree(name);
+    return rc;
+}
+
 static int handle_kpm(const struct ksu_kpm_cmd *cmd)
 {
     const char __user *arg1 = u64_to_user_ptr(cmd->arg1);
@@ -122,9 +162,19 @@ static int handle_kpm(const struct ksu_kpm_cmd *cmd)
 
     if (cmd->control_code == SUKISU_KPM_NUM)
         return sukisu_kpm_bridge(SUKISU_KPM_NUM, 0, 0, 0, 0);
+    
+    /* Host identity: a plain status query with no user pointers. */
+    if (cmd->control_code == SUKISU_KPM_HOST)
+        return sukisu_kpm_bridge(SUKISU_KPM_HOST, 0, 0, 0, 0);
 
     if (cmd->control_code == SUKISU_KPM_LOAD_EVENT)
         return handle_kpm_load_event(cmd);
+
+     if (cmd->control_code == SUKISU_KPM_COMMANDS)
+        return handle_kpm_commands(cmd);
+
+    if (cmd->control_code == SUKISU_KPM_CONTROL_OUT)
+        return handle_kpm_control_out(cmd);
 
     if (cmd->control_code == SUKISU_KPM_LOAD ||
         cmd->control_code == SUKISU_KPM_CONTROL) {
@@ -184,13 +234,15 @@ int do_kpm(void __user *arg)
     int result;
     /* Called only through the manager_or_root-authorized extension ioctl. */
     if (copy_from_user(&cmd, arg, sizeof(cmd))) return -EFAULT;
-    if (!access_ok(u64_to_user_ptr(cmd.result_code), sizeof(result))) return -EFAULT;
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 0, 0)
+    if (!access_ok(VERIFY_WRITE, u64_to_user_ptr(cmd.result_code), sizeof(result)))
+        return -EFAULT;
+#else
+    if (!access_ok(u64_to_user_ptr(cmd.result_code), sizeof(result)))
+        return -EFAULT;
+#endif
+
     result = handle_kpm(&cmd);
     return copy_to_user(u64_to_user_ptr(cmd.result_code), &result, sizeof(result)) ? -EFAULT : 0;
 }
-
-/* The top-level extension.c registers the KPM extension handler; this
- * file only implements the underlying KPM control surface. */
-
-
-#endif /* CONFIG_KPM && >= 5.10 */

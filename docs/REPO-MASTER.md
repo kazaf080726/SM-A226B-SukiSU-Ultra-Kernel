@@ -3,8 +3,10 @@
 > 中文 | [English](REPO-MASTER.en.md)
 
 > 面向接手维护的人：一页看懂仓库是什么、由什么组成、怎么构建、运行时怎么工作、哪里不能动。
-> 细节（47 个改动文件的函数级说明）见 [ARCHITECTURE-V12.md](ARCHITECTURE-V12.md)。
-> 当前基线：**V13**（`v13` tag），内核 4.14.186 / a22x / SM-A226B。
+> [ARCHITECTURE-V12.md](ARCHITECTURE-V12.md) 是 V12/V13 时期的函数级审计档案（历史资料），
+> 文末追加了 **V29 架构变化**；V29 的完整变更见 [RELEASE-v29.md](RELEASE-v29.md)。
+> 当前基线：**V29**（2026-11-29），内核 4.14.186 / a22x / SM-A226B，
+> SukiSU-Nova `builtin@57f6030` / KSU_VERSION **35114**。
 
 ---
 
@@ -13,12 +15,14 @@
 | 项 | 值 |
 |---|---|
 | 仓库 | `kazaf080726/SM-A226B-SukiSU-Ultra-Kernel` |
-| HEAD | `v13`（源码内容与 `v12` = `9877efbd4` 相同） |
-| 提交数 | 21（`v1`–`v7` 指向同一个导入提交 `061b7fcef`） |
-| 规模 | 78,141 跟踪文件，工作树 1.2 GB，`.git` 约 430 MB |
+| 当前基线 | **V29**（2026-11-29），内核集成分支 `builtin@57f6030` |
+| 管理器 / ksud | SukiSU-Nova v3.0.0-r1（versionCode **35114**，`com.sukisu.nova`）/ ksud **35114**（`ksud 3.0.0 (uapi: 6)`） |
+| 内核版本串 | `v3.0.0-r1-35114@a22x`（由 `KSU_VERSION_OVERRIDE=35114` 生成） |
+| 上游仓库 | Forgejo：`https://git.zako.shirkneko.top:20004/shirkneko/SukiSU`（GitHub `SukiSU-Nova/SukiSU-Nova` 为镜像/历史） |
 | 分支 | `main`；`shield-archive-20261115` 为废弃历史（C 级，不要用） |
 
 V8 之后每版一个提交；V1–V6 只能从 `docs/CHANGELOG.md` 追溯，无法 diff。
+V14 起管理器更名 SukiSU-Nova；V29 起内核集成整体切换到上游新 builtin 分支。
 
 ---
 
@@ -26,18 +30,19 @@ V8 之后每版一个提交；V1–V6 只能从 `docs/CHANGELOG.md` 追溯，无
 
 | 组成 | 上游 | 本地改动 |
 |---|---|---|
-| 内核主体 | Samsung `SM-A226B_13_Opensource` 4.14.186 | 47 个文件，0 个删除 |
-| KernelSU | SukiSU-Nova `builtin` @ `4bec532d`（原 SukiSU-Ultra） | 4 改 + 1 新增，全部是 4.14 兼容 |
-| NoMount | `maxsteeel/nomount` @ `7914458`（v2.3.0） | `kernel/src` 逐字节一致 |
-| SUSFS | NonGKI 4.14 移植补丁（`patches/`） | 10 个 config + 4.14.186 适配 |
-| selinux_hook | Admire 的 KPM 1.1.7 源码 | 编入内核 + KernelPatch API shim |
+| 内核主体 | Samsung `SM-A226B_13_Opensource` 4.14.186 | 宿主文件改动 + 4.14 ABI 适配（见 V29 架构变化） |
+| KernelSU | SukiSU-Nova `builtin` @ `57f6030`（原 SukiSU-Ultra） | 4.14 ABI 适配 + 本仓库挂载/版本定制（差异见 ARCHITECTURE-V12.md 文末 V29 节） |
+| NoMount | `maxsteeel/nomount`（v2.3.1） | `kernel/src` 逐字节一致 |
+| SUSFS | NonGKI 4.14 移植补丁（`patches/`），v2.4.0 | 10 个 config + 4.14.186 适配 + Inline Hook |
+| SELinux 隐藏 | 上游 builtin 引擎（`KernelSU/kernel/feature/selinux_hide*.c`） | 4.14 + SUSFS 适配；V28 自研 clean-policydb 引擎保留休眠（回滚路径） |
 | PathMask / 反检测 / CI | 本项目原创 | — |
 
 重新核对上游身份：
 
 ```bash
-git clone --depth 1 --branch builtin https://github.com/SukiSU-Nova/SukiSU-Nova /tmp/k
-diff -rq /tmp/k/kernel KernelSU/kernel                 # 期望仅 5 行差异
+git clone --depth 1 --branch builtin \
+    https://git.zako.shirkneko.top:20004/shirkneko/SukiSU /tmp/k
+diff -rq /tmp/k/kernel KernelSU/kernel    # 差异应仅为本仓库的 4.14 适配/定制
 
 git clone --depth 50 https://github.com/maxsteeel/nomount /tmp/n
 diff -rq /tmp/n/kernel/src NoMount/kernel/src          # 期望 0 行
@@ -48,40 +53,49 @@ diff -rq /tmp/n/kernel/src NoMount/kernel/src          # 期望 0 行
 ## 3. 目录地图
 
 ```
-arch/arm64/configs/a22x_defconfig   唯一配置入口（+15 开关；DMESG_RESTRICT=y；DEFEX 关闭）
-fs/ kernel/ mm/ security/ ...       47 个宿主文件（清单见 ARCHITECTURE-V12.md §3）
-KernelSU/                           内置 SukiSU（drivers/kernelsu -> ../KernelSU/kernel）
+arch/arm64/configs/a22x_defconfig   唯一配置入口（KSU/SUSFS/NOMOUNT/KALLSYMS_ALL；KPM 关闭）
+KernelSU/                           内置 SukiSU-Nova（drivers/kernelsu -> ../KernelSU/kernel）
+  kernel/core/                      unity build（core/init.c / init.o）
+  kernel/hook/{arm,arm64,lsm}/      新 hook 布局
+  kernel/runtime/ksud_integration   ksud 集成运行时
+  kernel/extension/                 扩展中心（cpu_spoof/umount_paths/susfs/version_spoof…；KPM 关闭）
+  kernel/feature/                   新特性（selinux_hide/mount_hide/avc_spoof/adb_root…）
+  kernel/preinit/                   preinit 阶段
 NoMount/                            内置 NoMount（fs/nomount -> ../NoMount/kernel/src）
 pathmask/                           PathMask/procguard LKM 源码 + KSU 模块配置
-security/selinux/selinux_hook_kpm/  12 个 hook 的内核内实现
-security/selinux/selinux_query_filter.c  常开的 v4 SELinux 查询过滤
-ci/                                 build / package / verify / fetch_toolchain / repro-date
+security/selinux/ksu_selinux_hide.h V28 in-tree SELinux 引擎接口（休眠/回滚路径）
+security/selinux/ss/services.c      V28 clean policydb 快照 + 应答引擎（休眠）
+ci/                                 build / package / verify / fetch_toolchain / repro-date / manager-version
 anykernel/                          AnyKernel3 模板（BLOCK=/dev/block/by-name/boot）
 patches/                            移植来源与历史补丁（不参与构建）
-docs/                               BUILD / FEATURES / CHANGELOG / ARCHITECTURE-V12 / 本文件
+docs/                               BUILD / FEATURES / CHANGELOG / ARCHITECTURE-V12 / RELEASE-v28 / RELEASE-v29 / 本文件
 ```
 
 ---
 
-## 4. 六层运行时
+## 4. 运行时各层
 
 | 层 | 入口 | 关键文件 | 开关 |
 |---|---|---|---|
-| KernelSU | `kernelsu_init()` | `KernelSU/kernel/ksu_main.c` + 7 个 `ksu_handle_*` 宿主 | `CONFIG_KSU` |
-| SUSFS 2.4.0 | `susfs_init` + `CMD_SUSFS_*` ioctl | `fs/susfs.c` + 16 个宿主 | `CONFIG_KSU_SUSFS*` |
-| NoMount 2.3.0 | `fs_initcall(nomount_init)` | `NoMount/kernel/src/nomount.c` | `CONFIG_NOMOUNT` |
+| KernelSU | `kernelsu_init()` | `KernelSU/kernel/core/init.c` + `hook/` + `runtime/ksud_integration` | `CONFIG_KSU` |
+| SUSFS 2.4.0 | `susfs_init` + `CMD_SUSFS_*` ioctl | `fs/susfs.c` + 16 个宿主 | `CONFIG_KSU_SUSFS*` + `CONFIG_KSU_SUSFS_INLINE_HOOK` |
+| NoMount 2.3.1 | `fs_initcall(nomount_init)` | `NoMount/kernel/src/nomount.c` | `CONFIG_NOMOUNT` |
 | PathMask | 模块加载 | `pathmask/src/*.c`（kretprobe + kallsyms） | 运行时加载 |
-| 反检测 | 各 syscall/proc 入口 | `fs/proc_namespace.c`、`ss/status.c`、`selinux_query_filter.c` 等 | 编译期固定 |
-| KPM / selinux_hook | `late_initcall(selinux_hook_kpm_builtin_init)` | `selinux_hook_kpm/` + 12 个包装点 | `CONFIG_SECURITY_SELINUX_HOOK_KPM` |
+| SELinux 隐藏（V29） | `ksu_selinux_hide_init()` | `KernelSU/kernel/feature/selinux_hide*.c`（selinuxfs hook + hide list + fake status） | `CONFIG_KSU` + feature `selinux_hide`(ID=4) |
+| V28 SELinux 引擎（休眠） | `ksu_selinux_hide_capture_clean_policy()` | `security/selinux/ksu_selinux_hide.h`、`ss/services.c`、`selinuxfs.c`、`hooks.c` | `ksu_selinux_hide_active()` 恒 false |
+| 内核扩展中心 | `ksu_extension_*` | `KernelSU/kernel/extension/`（KPM 关闭，其余可用） | 管理器/`ksud extension` |
+| 内置 Zygisk | ksud 侧 | 管理器 35114 内置（NyaZygisk），无需 Zygisk Next 模块 | `ksud zygisk on/off` |
 
 运行时自检：
 
 ```bash
-su -c 'ksud debug version'          # Kernel Version: 30007
+su -c 'ksud debug version'          # Kernel Version: 35114（ksud 3.0.0, uapi: 6）
 su -c 'ksud susfs features'         # 10 项
-su -c 'ksud feature list'           # su_compat/kernel_umount/adb_root/selinux_hide
+su -c 'ksud feature list'           # su_compat/kernel_umount/sulog/adb_root/selinux_hide/avc_spoof/shell_su_adb_only/mount_hide
+su -c 'ksud extension list'         # cpu_spoof/umount_paths/susfs/version_spoof 可用，KPM NOT_SUPPORTED
+su -c 'ksud zygisk status'          # fully_active / zygote injected
 su -c 'lsmod | grep -E "pathmask|procguard"'
-su -c 'dmesg | grep -i selinux_hook'
+su -c 'dmesg | grep -iE "selinux_hide|nomount"'
 ```
 
 ---
@@ -95,15 +109,18 @@ OUT=/path/to/out bash pathmask/build.sh # PathMask LKM（vermagic 必须匹配�
 bash ci/verify.sh && bash ci/verify-features.sh && bash ci/verify-log.sh build.log
 ```
 
-- `ci/build.sh`：净化 PATH、固定 `KBUILD_BUILD_*`、`LOCALVERSION=""`、清源树 `generated`、`LDFLAGS_BUILD_ID=`；从日志提取 SukiSU 版本号供打包使用。
+- `ci/build.sh`：净化 PATH、固定 `KBUILD_BUILD_*`、`LOCALVERSION=""`、清源树 `generated`、`LDFLAGS_BUILD_ID=`；从 `ci/manager-version.txt` 读取并固定 KSU_VERSION。
 - `ci/package.sh`：`build-info.txt` 的 `KSU_VERSION` 取自 `$OUT/ksu-version.txt`（不再硬编码），条目 mtime 与 zip 顺序固定。
 - 门禁：镜像 ≤28 MiB、PathMask vermagic、65 项 feature 检查、构建日志零 `warning:`/`error:`。
 - CI：push `main` / `v*` tag 触发；tag 构建会自动发布 Release。
 
-**注意**：`KSU_VERSION = 30000 + 上游 main 提交数 + 996`（与管理器 versionCode 同一公式；
-可用 `KSU_VERSION_OVERRIDE` 覆盖），由 `KernelSU/kernel/Makefile` 在编译时联网计算。
-同一份源码在不同日期编译会得到不同版本号；离线构建会回退到本仓库提交数（数值坍缩）。
-这是"内核始终对齐最新管理器"的代价，不是 bug。
+**注意**：V29 的内核 KSU_VERSION 固定为 **35114**，与管理器 versionCode 一致；
+管理器 versionCode 公式为 `KSU_VERSION = 30000 + 上游 main 提交数 + 996`
+（V29：30000 + 4118 + 996 = **35114**）。为保证可复现，`ci/build.sh` 优先使用
+`ci/manager-version.txt`（当前内容 `35114`）经 `KSU_VERSION_OVERRIDE` 传入，
+显式环境变量仍优先；完整版本串为 `v3.0.0-r1-35114@a22x`。
+新 builtin 分支采用 unity build（`core/init.o` 单编译单元）与 `-std=gnu17`，
+KPM 保持关闭（`# CONFIG_KPM is not set`），详见 [BUILD.md](BUILD.md) 第 11 节。
 
 ---
 
@@ -112,10 +129,11 @@ bash ci/verify.sh && bash ci/verify-features.sh && bash ci/verify-log.sh build.l
 | 能力 | 开关 | 依赖 |
 |---|---|---|
 | Root | `CONFIG_KSU=y` | — |
-| SUSFS | `CONFIG_KSU_SUSFS` + 9 子项 | 需要 `CONFIG_KSU` |
+| SUSFS | `CONFIG_KSU_SUSFS` + 9 子项 + `CONFIG_KSU_SUSFS_INLINE_HOOK` | 需要 `CONFIG_KSU` |
 | NoMount | `CONFIG_NOMOUNT=y` | — |
-| 查询过滤 | `CONFIG_SECURITY_SELINUX_QUERY_FILTER=y` | `SECURITY_SELINUX` |
-| 内置 KPM | `CONFIG_SECURITY_SELINUX_HOOK_KPM=y` | `SECURITY_SELINUX && KALLSYMS_ALL` |
+| SELinux 隐藏 | 上游 builtin 引擎（feature `selinux_hide` ID=4） | `CONFIG_KSU && SECURITY_SELINUX` |
+| 内核扩展中心 | 无独立 config（`extension/`） | `CONFIG_KSU` |
+| KPM | **关闭**（`# CONFIG_KPM is not set`） | 管理器扩展中心显示 `NOT_SUPPORTED` |
 
 ---
 
@@ -129,8 +147,10 @@ bash ci/verify.sh && bash ci/verify-features.sh && bash ci/verify-log.sh build.l
 6. 刷机前必须备份 boot 并读回校验；
 7. 换 boot 镜像要同步 `init/main.c` 的 `vbmeta.digest`；
 8. 换内核必须重编 PathMask（vermagic 绑定）；
-9. 更新 KernelSU 源码必须保留 5 处 4.14 兼容改动；
-10. 检测器 UID（10296 春秋 / 10272 Hunter）是硬编码，重装会变。
+9. 更新 KernelSU 上游源码必须保留 4.14 ABI 适配点：`ksu_su_compat_enabled`
+   （`static_key_true`）、`ksu_handle_sys_read(fd)` 单参数、app-uid
+   `reboot(0xdeadbeef)` supercall 防护；
+10. 挂载隐藏豁免的检测器 UID 按 `packages.list` 动态解析（V25 起），不要写死。
 
 ---
 
@@ -138,12 +158,13 @@ bash ci/verify.sh && bash ci/verify-features.sh && bash ci/verify-log.sh build.l
 
 | 问题 | 说明 |
 |---|---|
-| `KSU_VERSION_FULL` 的 sha | `KernelSU/.git` 不存在，git 向上取到本仓库 HEAD，不代表 SukiSU 提交 |
-| 离线构建版本号坍缩 | 回退到本仓库提交数（21），得到 37206 这类数值 |
-| `dist/` 历史残留 | shield 期构建曾放在这里，刷了等于回滚 shield；已移至 `dist-shield-20261115` |
-| `preinit` 关闭 | 未生成 `usr/include`，KSU preinit 阶段不编入（V12 起即如此） |
-| `qf_enabled()` 恒真 | 查询过滤器实际常开，与注释"仅 feature 开启时"不符 |
-| `security/selinux/ss/status.c` | `sequence=4`/`policyload=1` 为硬编码干净值 |
+| `KSU_VERSION_FULL` 的 git 信息 | `KernelSU/.git` 不存在，git 向上取到本仓库 HEAD；V29 由 `KSU_VERSION_OVERRIDE=35114` 固定为 `v3.0.0-r1-35114@a22x` |
+| 离线构建版本号 | 已用 `ci/manager-version.txt`（35114）固定，不再回退到本仓库提交数 |
+| KPM | `NOT_SUPPORTED`（V28 移除/关闭决策的延续） |
+| V28 SELinux 引擎 | 保留但休眠（`ksu_selinux_hide_active()` 恒 false），仅作回滚路径 |
+| Luna 1.4.4.7 | 会标记用户已安装的检测工具应用 `gr.nikolasspyr.integritycheck`（应用层，非内核问题） |
+| Maple / Hunter 条目数 | 随检测器版本变化（V29 实测 274 / 106 项），以 ALL CLEAR / 0 高危为准 |
+| `dist/` 历史残留 | shield 期构建已移至 `dist-shield-20261115`；`dist/` 只放当前版本产物 |
 
 ---
 
@@ -152,10 +173,13 @@ bash ci/verify.sh && bash ci/verify-features.sh && bash ci/verify-log.sh build.l
 | 现象 | 先看 |
 |---|---|
 | 编译报 `static_call.h` / `kvcalloc` / `strncpy_from_user_nofault` | KernelSU 的 4.14 兼容层是否被覆盖 |
+| 编译报 unity build / `-std` 相关错误 | `KernelSU/kernel/kbuild-config/` 的 unity 列表与 `cflags.mk` |
 | 模块加载失败 | PathMask 是否针对当前内核重编（vermagic） |
-| 开机卡 logo | `dmesg` 中 `selinux_hook` / `nomount` 初始化顺序 |
-| 检测器报挂载异常 | 该 UID 是否在 10296/10272 豁免表 |
-| 管理器提示版本不匹配 | `ksud debug version` 与 APK versionCode 是否一致 |
+| 开机 panic（`ksu_add_shit_to_list` / `ksu_setprocattr_new`） | 新 builtin 引擎初始化是否完整；V28 引擎必须保持休眠（`ksu_selinux_hide_active()` false）；可用 V28 boot 备份回滚 |
+| 检测器报挂载异常 | `packages.list` 动态豁免是否解析到该 UID（V25 起） |
+| 管理器提示版本不匹配 | `ksud debug version` 应为 **35114**，APK versionCode 亦为 **35114**，内核完整版本 `v3.0.0-r1-35114@a22x` |
+| Zygisk 不工作 | `ksud zygisk status` / `ksud zygisk info`，确认管理器显示 Zygisk 实现 NyaZygisk |
+| SELinux 隐藏相关报错 | `dmesg \| grep -i selinux_hide`（新引擎） |
 
 ---
 
@@ -163,8 +187,10 @@ bash ci/verify.sh && bash ci/verify-features.sh && bash ci/verify-log.sh build.l
 
 | 文件 | 内容 |
 |---|---|
-| `docs/ARCHITECTURE-V12.md` | 全量 diff、47 文件函数级说明、A/B 事实等级 |
-| `docs/BUILD.md` | 依赖、工具链、可复现构建、CI |
-| `docs/FEATURES.md` | 功能清单与验证方法 |
-| `docs/CHANGELOG.md` | V1–V13 变更记录 |
+| `docs/ARCHITECTURE-V12.md` | V12/V13 全量 diff、函数级说明、A/B 事实等级；文末含 V29 架构变化 |
+| `docs/BUILD.md` | 依赖、工具链、可复现构建、CI、上游获取与版本固定 |
+| `docs/FEATURES.md` | 功能清单与验证方法（V29） |
+| `docs/CHANGELOG.md` | V1–V29 变更记录 |
+| `docs/RELEASE-v28.md` | V28 发布说明（KPM 移除 + in-tree SELinux 引擎） |
+| `docs/RELEASE-v29.md` | V29 发布说明（新 builtin 分支 + NyaZygisk + 上游 SELinux 引擎） |
 | `patches/README.md` | 移植来源与补齐项 |

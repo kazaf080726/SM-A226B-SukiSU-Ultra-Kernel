@@ -7,18 +7,19 @@ This repository is based on `Kernel.tar.gz` from Samsung's official
 
 Changes relative to the stock source fall into three parts:
 
-## 0. Current state (V28)
+## 0. Current state (V29)
 
 This directory documents the **historical porting sources**. The actual component
 versions of the current repository are defined by the defconfig and by
-`docs/ARCHITECTURE-V12.md` (and its English version):
+`docs/ARCHITECTURE-V12.md` (and its English version; see the V29 section at the end):
 
 | Component | Current version |
 |---|---|
-| SukiSU-Nova | builtin branch, KSU_VERSION 35081 (overridden at build time, matches the manager) |
-| SUSFS | v2.4.0 (all 10 features enabled) |
+| SukiSU-Nova | upstream `builtin@57f6030` (Forgejo), KSU_VERSION **35114** (overridden at build time, matches the manager) |
+| SUSFS | v2.4.0 (all 10 features enabled; cooperates with the kernel through `CONFIG_KSU_SUSFS_INLINE_HOOK`) |
 | NoMount | v2.3.1 (NOMOUNT_BASE_VERSION 23) |
-| SELinux hiding | V28 in-kernel LKM-equivalent engine (clean policydb snapshot / self-answered queries; no KPM/selinux_hook) |
+| SELinux hiding | **V29 upstream builtin engine** (`KernelSU/kernel/feature/selinux_hide*.c`: selinuxfs hooks + hide list + fake status); the V28 in-tree clean-policydb engine is kept but dormant (rollback path) |
+| Built-in Zygisk | NyaZygisk (manager 35114 / ksud side, no Zygisk Next needed) |
 | PathMask | 4.14 port (LKM) |
 
 ## 1. SUSFS (4.14 Non-GKI port, baseline patch v2.3.0, now v2.4.0)
@@ -57,6 +58,12 @@ Additional manual edits:
 - fs/notify/fdinfo.c: `mask` declaration moved to the top of the function (C does
   not allow declarations after a label).
 
+> Note: since V29 the kernel integration uses the upstream new builtin branch; the 4.14 ABI
+> adaptation points are documented in the V29 section of `docs/ARCHITECTURE-V12.md` and in
+> [RELEASE-v29](../docs/RELEASE-v29.en.md): `ksu_su_compat_enabled` is a `static_key_true`,
+> `ksu_handle_sys_read(fd)` takes one argument, and the app-uid `reboot(0xdeadbeef)` supercall
+> guard is kept.
+
 ## 3. NoMount v2.3.1
 
 Integrated through upstream's `kernel/setup.sh`:
@@ -79,7 +86,10 @@ CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
 CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
 CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
 CONFIG_KSU_SUSFS_SUS_MAP=y
+CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
+CONFIG_KSU_SUSFS_INLINE_HOOK=y
 CONFIG_NOMOUNT=y
+# CONFIG_KPM is not set
 ```
 
 ## Follow-ups completed
@@ -87,10 +97,14 @@ CONFIG_NOMOUNT=y
 - priority UID filter: **enabled since V12**
   (`CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y`, `susfs_is_priority_uid_filtered()`
   wired into `getpriority/setpriority/ioprio`);
-- policy-level SELinux hiding: since V28 handled by the in-kernel LKM-equivalent
-  engine (`security/selinux/ksu_selinux_hide.h` + `ss/services.c` + `selinuxfs.c` +
-  `hooks.c`); `feature/selinux_hide_compat.c` only keeps the feature switch and
-  the app-side fake status page.
+- policy-level SELinux hiding: handled by the in-kernel LKM-equivalent engine since V28;
+  **since V29 it is handled by the upstream builtin engine**
+  (`KernelSU/kernel/feature/selinux_hide*.c`), while the V28 engine
+  (`security/selinux/ksu_selinux_hide.h` + `ss/services.c` + `selinuxfs.c` + `hooks.c`)
+  is kept dormant as a rollback path; the `selinux_hide` feature switch (ID=4) is controlled
+  by the manager;
+- KPM: removed/disabled since V28 and kept that way in V29 (the manager extension center
+  shows `NOT_SUPPORTED`).
 
 All other path/mount/stat/maps/uname/cmdline/open_redirect/AVC log hiding remains
 active.

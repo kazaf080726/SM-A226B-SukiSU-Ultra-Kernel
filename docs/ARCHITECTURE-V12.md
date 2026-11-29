@@ -542,3 +542,74 @@ diff -rq /tmp/n/kernel/src /home/kazaf/a226b/gh-repo/NoMount/kernel/src   # 期�
 | `docs/README-V12.md` | 不存在；仓库 `docs/` 只有 BUILD/FEATURES/CHANGELOG | A |
 | 仓库有 `ksu-module/` | 不存在（`ls` 报 No such file） | A |
 | `KernelSU` 是 submodule | 不是：直接提交进仓库的普通目录 | A |
+
+## V29 架构变化
+
+> 本节写于 V29（2026-11-29），记录相对 V12/V13 审计基线的架构级变化；
+> 上文 V12 内容保持原样作为历史资料。
+
+### 1. 内核集成分支迁移
+
+- 旧：`builtin@4bec532d`（V14–V28 使用的 SukiSU-Nova builtin 分支）；
+- 新：上游 **`builtin@57f6030`**（官方 Forgejo：
+  `https://git.zako.shirkneko.top:20004/shirkneko/SukiSU`）；
+- 新分支目录结构：
+  - `core/`：unity build，核心编译为单编译单元 `core/init.o`；
+  - `hook/{arm,arm64,lsm}`：按架构 / LSM 拆分的新 hook 布局；
+  - `runtime/ksud_integration`：内核与 ksud 的集成运行时；
+  - `preinit/`：preinit 阶段；
+  - `extension/`：扩展中心（cpu_spoof / umount_paths / susfs / version_spoof /
+    dynamic_manager / kpm）；
+  - `feature/`：新特性（selinux_hide / mount_hide / avc_spoof / adb_root /
+    kernel_umount / sucompat 等）；
+  - `policy/`、`infra/`、`supercall/`、`manager/`、`selinux/` 等：上游既有子系统。
+
+### 2. SELinux 隐藏引擎切换
+
+- V29 实际生效：上游 builtin 自带引擎
+  `KernelSU/kernel/feature/selinux_hide.c` / `selinux_hide_arm64.c` /
+  `selinux_hide_susfs.c`：
+  - selinuxfs hook：`sel_open_handle_status`、`write_op[SEL_ACCESS/SEL_CONTEXT]`、
+    `/validatetrans` 等路径；
+  - hide list：由管理器 / ksud 下发隐藏规则；
+  - fake status page：App 视角伪状态页（4.14：`sequence=0` / `policyload=0`）；
+  - SUSFS 协作：4.14 走 `CONFIG_KSU_SUSFS_INLINE_HOOK`，由 `selinux_hide_susfs.c`
+    在运行时包装 `transaction_ops.write` / `/validatetrans`，不改写 SUSFS 持有的源码；
+- V28 in-tree clean-policydb 引擎（保留、休眠）：
+  - `security/selinux/ksu_selinux_hide.h`、`ss/services.c`（clean policydb 快照 +
+    `context_to_sid` / `sid_to_context` / `compute_av`）、`selinuxfs.c`、`hooks.c`；
+  - `ksu_selinux_hide_active()` 恒返回 false，作为回滚路径；
+  - 两套引擎不会同时生效。
+
+### 3. 4.14 ABI 适配点（新 builtin 分支）
+
+| 适配点 | 位置 | 说明 |
+|---|---|---|
+| `ksu_su_compat_enabled` → `static_key_true` | `fs/exec.c`、`fs/open.c`、`fs/stat.c` | 4.14 无 static_call，调用点用 `static_branch_likely()` |
+| `ksu_handle_sys_read(fd)` 单参数 | `fs/read_write.c` | 上游多参数版本不适用于 4.14 |
+| app-uid supercall 防护 | `KernelSU/kernel/supercall/supercall.c` | `uid >= 10000` 的 `reboot(0xdeadbeef)` 直接 `-EINVAL`（V28 引入，V29 保留） |
+
+### 4. 功能面变化
+
+- 新增 **内置 Zygisk（NyaZygisk）**：管理器 35114 / ksud 侧实现，内核已支持注入所需能力，
+  无需 Zygisk Next 模块；
+- 新增 **内核扩展中心**：KPM **关闭**（`# CONFIG_KPM is not set`，管理器显示
+  `NOT_SUPPORTED`），cpu_spoof / umount_paths / susfs / version_spoof 可用，
+  dynamic_manager DISABLED；
+- 新增原生 `mount_hide`（feature ID=16）与 `avc_spoof`（ID=10003）；
+- 新增命令：`ksud zygisk ...`、`ksud kernel spoof-uname/spoof-cpu`、`ksud susfs ...`。
+
+### 5. 启动稳定性事故与修复
+
+- 首次移植后连续两次开机 panic：① `ksu_add_shit_to_list`（规则下发时 hide-list
+  未初始化）；② `ksu_setprocattr_new`（LSM setprocattr 路径）；
+- 根因：「保留 V28 in-tree 引擎 + 中和新引擎」的混合方案导致新引擎只初始化一半；
+- 修复：完整启用新上游引擎、V28 引擎休眠；保留 V28 boot 备份
+  `/data/local/tmp/boot-v28-backup.img`（TWRP `dd` 到 `/dev/block/by-name/boot` 回滚）。
+
+### 6. 事实等级说明
+
+- 本节新 builtin 分支的目录结构、SELinux 引擎归属、4.14 ABI 适配点、KPM 状态均为
+  V29 源码与实机验证（A 级）；
+- V12 审计内容（47 文件清单、KPM 12 hook 点等）仍是 V12/V13 时点的历史事实，
+  已不再对应 V29 源码，引用时请注明版本。

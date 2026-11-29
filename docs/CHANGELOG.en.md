@@ -4,10 +4,104 @@
 
 Chinese is the primary documentation language; this is the full English translation.
 
-> ## ⬆ Major Update: V28 — 2026-11-24
-> **Remove the KPM shim and implement deep SELinux hiding inside the kernel with the same logic as LKM (main branch).**
-> Maple Ultra: ALL CLEAR (the SELinux side-channel item disappeared entirely); Hunter 6.72: no risk found.
-> See [V28](#v28--2026-11-24----major-update) / [RELEASE-v28](RELEASE-v28.md).
+> ## ⬆ Major Update: V29 — 2026-11-29
+> **Deep-port to the upstream new builtin branch (`builtin@57f6030`)**: the kernel integration is
+> restructured (unity build / new hooks / runtime / preinit / extension center) and SELinux hiding
+> switches to the **upstream builtin engine**, with the V28 engine kept dormant as a rollback path.
+> SukiSU-Nova moves to **35114** and brings the **built-in Zygisk (NyaZygisk)**.
+> Measured: Maple Ultra **ALL CLEAR (274/274)**, Hunter 6.72 **0 high risk**, Luna 1.4.4.7 **6/8**.
+> See [V29](#v29--2026-11-29----major-update) / [RELEASE-v29](RELEASE-v29.en.md).
+
+## V29 — 2026-11-29 · ⬆ Major Update
+
+**Topic (major update): deep-port the kernel integration to the upstream new builtin branch (builtin@57f6030), follow manager 35114 in adding the built-in Zygisk (NyaZygisk) and the kernel extension center, and switch the SELinux hiding layer to the engine shipped by the upstream builtin branch while keeping the V28 in-tree clean-policydb engine dormant as a rollback path.**
+
+### Background / versions
+- The upstream repository moved to the official Forgejo:
+  `https://git.zako.shirkneko.top:20004/shirkneko/SukiSU` (GitHub
+  `SukiSU-Nova/SukiSU-Nova` is a mirror/historical); kernel integration branch =
+  **`builtin@57f6030`**;
+- Manager SukiSU-Nova **v3.0.0-r1** (versionCode **35114**, `com.sukisu.nova`), built by
+  main-branch CI (commit count 4118 → 35114);
+- Kernel KSU_VERSION **35114** (`ci/manager-version.txt`), full version string
+  `v3.0.0-r1-35114@a22x`; ksud updated to 35114 as well (`ksud 3.0.0 (uapi: 6)`);
+- SUSFS stays at **v2.4.0** (4.14 port, written against the v2.4.0 ABI, using
+  `CONFIG_KSU_SUSFS_INLINE_HOOK`); NoMount v2.3.1 and PathMask v2.8.3 unchanged.
+
+### Architecture port (new builtin branch)
+- unity build: the core is compiled as a single translation unit, `core/init.o`;
+- new `hook/{arm,arm64,lsm}` (replacing the old scattered hook layout);
+- `runtime/ksud_integration`, `preinit/`, `extension/` (extension center), `feature/`
+  (new features);
+- 4.14 ABI adaptations: `ksu_su_compat_enabled` becomes `static_key_true`
+  (fs/exec.c, fs/open.c, fs/stat.c); `ksu_handle_sys_read(fd)` takes one argument
+  (fs/read_write.c); the app-uid `reboot(0xdeadbeef)` supercall guard is kept
+  (`KernelSU/kernel/supercall/supercall.c` returns `-EINVAL` for uid≥10000).
+
+### SELinux hiding engine switch
+- Actual hiding is now done by the **engine shipped with the upstream builtin branch**:
+  `KernelSU/kernel/feature/selinux_hide.c` / `selinux_hide_arm64.c` /
+  `selinux_hide_susfs.c` (selinuxfs hooks + hide list + fake status page, adapted to
+  4.14 + SUSFS);
+- SUSFS cooperation goes through `CONFIG_KSU_SUSFS_INLINE_HOOK`: the engine takes over
+  `transaction_ops.write` / `/validatetrans` with runtime wrappers;
+- the `selinux_hide` feature switch (ID=4) is still controlled by the manager;
+- **the V28 in-tree clean-policydb engine is kept but dormant**:
+  `security/selinux/ksu_selinux_hide.h`, `ss/services.c`, `selinuxfs.c`, `hooks.c`
+  remain in the tree; `ksu_selinux_hide_active()` always returns false; it is a
+  rollback path and never runs together with the new engine.
+
+### Removed / added
+- Removed/disabled: KPM keeps the V28 decision (`# CONFIG_KPM is not set`; the manager
+  extension center shows **NOT_SUPPORTED**);
+- Added: **built-in Zygisk (NyaZygisk)** (`ksud zygisk
+  on/off/status/info/switch/modules/config`; no Zygisk Next module needed; the manager
+  shows `NyaZygisk` as the Zygisk implementation);
+- Added: **kernel extension center** (cpu_spoof / umount_paths / susfs / version_spoof
+  **AVAILABLE**, dynamic_manager **DISABLED**);
+- Added: native `mount_hide` (feature ID=16, filters the mount view of isolated/app
+  processes) and `avc_spoof` (10003);
+- Added commands: `ksud kernel spoof-uname` / `spoof-cpu`; `ksud susfs ...` (sus_path
+  UID filter, etc.).
+
+### Fixes
+- Boot panic fix: after the first port the device panicked twice in a row at boot
+  (① `ksu_add_shit_to_list`: the hide list was not initialized when rules were
+  dispatched; ② `ksu_setprocattr_new`: the LSM setprocattr path). Root cause: the hybrid
+  approach of "keeping the V28 in-tree engine + neutering the new engine" left the new
+  engine only half-initialized; after switching to **fully enabling the new upstream
+  engine with the V28 engine dormant**, boot became stable. The V28 boot backup is kept.
+
+### Measured (SM-A226B, kernel 4.14.186-27218697)
+- Manager 35114: Working / Built-in / version 35114-6 / kernel full version
+  `v3.0.0-r1-35114@a22x` / SuSFS v2.4.0 (SUSFS Inline Hook) / Zygisk implementation
+  NyaZygisk;
+- Built-in Zygisk: `fully_active=true`, monitor `zygisk-ptrace64`, daemon `zygiskd64`,
+  zygote injected (64-bit); modules duck-toolbox / hma_oss_zygisk / zygisk_lsposed /
+  oh_my_keymint / playintegrityfix served normally;
+- Maple Ultra 3.0.0: **Perfect, ALL CLEAR, 274/274, 0 dangerous / 0 suspicious (94.7s)**;
+- Hunter 6.72: **0 high risk** (106 items, 4 not evaluated);
+- Luna 1.4.4.7: **6/8**; no longer reports "Root environment / KernelSU found"; the only
+  warning is the user-installed detection tool `gr.nikolasspyr.integritycheck` (app
+  level, not a kernel issue).
+
+### Upgrade
+1. Back up boot first (TWRP, or
+   `dd if=/dev/block/by-name/boot of=/data/local/tmp/boot-v28-backup.img`);
+2. Flash the V29 AnyKernel3 zip or the Image via `ksud boot-kernel` (the artifacts include
+   AK3 / Image.gz / SHA256SUMS);
+3. Install manager 35114 APK (`com.sukisu.nova`) over the old one and update
+   `/data/adb/ksud` to 35114 (`mv` the old file → copy the new one → `chmod 755` →
+   `chcon u:object_r:ksu_file:s0`);
+4. Confirm "version 35114-6 / NyaZygisk" in the manager and run `ksud zygisk on` to
+   enable the built-in Zygisk;
+5. Verify: `ksud feature list`, `ksud zygisk status`, `ksud extension list`.
+
+### Known items
+- KPM `NOT_SUPPORTED` (continuation of the V28 decision);
+- Luna flags the user-installed detection tool app (app level, not a kernel issue);
+- Maple / Hunter item counts change with their versions (274 / 106); judge by ALL CLEAR /
+  0 high risk.
 
 ## V28 — 2026-11-24 · ⬆ Major Update
 

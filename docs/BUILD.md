@@ -5,6 +5,8 @@
 本仓库已**内置** SukiSU（`KernelSU/`）与 NoMount（`NoMount/`）源码，
 不需要再 clone 子项目；`drivers/kernelsu` 与 `fs/nomount` 是符号链接。
 
+当前内核集成版本：**V29**（SukiSU-Nova `builtin@57f6030` / KSU_VERSION **35114**）。
+
 ## 1. 依赖
 
 Ubuntu 22.04 / 24.04 / 26.04（WSL2 亦可）：
@@ -74,20 +76,27 @@ CONFIG_KSU_SUSFS_SPOOF_UNAME=y
 CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
 CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
 CONFIG_KSU_SUSFS_SUS_MAP=y
+CONFIG_KSU_SUSFS_ENABLE_LOG=y
 CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
 CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
+CONFIG_KSU_SUSFS_INLINE_HOOK=y
 CONFIG_NOMOUNT=y
-CONFIG_SECURITY_SELINUX_QUERY_FILTER=y
-CONFIG_SECURITY_SELINUX_HOOK_KPM=y
 CONFIG_KALLSYMS_ALL=y
+# CONFIG_KPM is not set
 ```
+
+说明：V29 起 SELinux 隐藏由上游 builtin 引擎承担，SUSFS 使用
+`CONFIG_KSU_SUSFS_INLINE_HOOK` 协作；V28 in-tree clean-policydb 引擎仍编译在树内
+（休眠，`ksu_selinux_hide_active()` 恒 false），不再有
+`CONFIG_SECURITY_SELINUX_HOOK_KPM` / `CONFIG_SECURITY_SELINUX_QUERY_FILTER`；
+KPM 保持关闭（`# CONFIG_KPM is not set`，管理器扩展中心显示 `NOT_SUPPORTED`）。
 
 ## 5. 可复现构建
 
 `ci/build.sh` 会固定：
 
 - `KBUILD_BUILD_USER=A226B`、`KBUILD_BUILD_HOST=a22x`、`KBUILD_BUILD_VERSION=1`；
-- `KBUILD_BUILD_TIMESTAMP` 取 `ci/repro-date.txt`（每次发版递增）；
+- `KBUILD_BUILD_TIMESTAMP` 取 `ci/repro-date.txt`（每次发版递增，V29 为 `2026-11-29 00:00:00 UTC`）；
 - `LOCALVERSION=""`，避免 `setlocalversion` 追加 `+`。
 
 同样的源码 + 同样的 `repro-date.txt` 应得到逐字节相同的 `Image`。
@@ -96,9 +105,13 @@ CONFIG_KALLSYMS_ALL=y
 
 - **`linux/static_call.h: No such file`**：4.14 没有该头，SukiSU 侧已做版本守卫；
   若你更新 KernelSU 后报错，检查 `KernelSU/kernel/kernel_includes.h`。
-- **`access_ok()` 参数数量**：4.14 是 2 参数；SukiSU 的 KPM 扩展在 <5.10 已整体编出。
+- **`access_ok()` 参数数量**：4.14 是 2 参数；新 builtin 分支的 4.14 ABI 适配已处理。
 - **`kvcalloc` / `strncpy_from_user_nofault` 未定义**：4.14 没有，使用
   `ksu_kvcalloc` / `ksu_strncpy_from_user_nofault` 兼容层。
+- **`ksu_su_compat_enabled` 类型**：V29 起它是 `static_key_true`（`fs/exec.c`、`fs/open.c`、
+  `fs/stat.c`），调用点应使用 `static_branch_likely(&ksu_su_compat_enabled)`。
+- **`ksu_handle_sys_read` 参数**：4.14 ABI 为 `ksu_handle_sys_read(fd)` 单参数
+  （`fs/read_write.c`），不要按上游多参数版本改回。
 - **符号链接失效**：在 Windows 上 clone 需开启 symlink 支持，或直接在 WSL/Linux 里构建。
 
 ## 7. ccache（可选）
@@ -122,7 +135,7 @@ GitHub Actions 已默认开启，并用 `actions/cache` 缓存 `.ccache`（单�
 - push `v*` tag → 额外创建/更新 GitHub Release，挂 AnyKernel3 与 PathMask 包；
 - `workflow_dispatch` → 手动触发一次；
 - 工具链用 `actions/cache` 缓存，第二次构建不再重复下载；
-- 构建末尾强制跑 `ci/verify-features.sh`（65 项：config、符号、12 个 hook、
+- 构建末尾强制跑 `ci/verify-features.sh`（65 项：config、符号、SELinux 引擎、
   Image 标记、PathMask、AnyKernel3），任何一项缺失即失败，不会上传产物或发 Release；
 - 构建日志由 `ci/verify-log.sh` 扫描，出现任何 `warning:` / `error:` /
   `Syntax error` 都会让 CI 失败，保证每条构建日志都是干净的。
@@ -135,16 +148,51 @@ GitHub Actions 已默认开启，并用 `actions/cache` 缓存 `.ccache`（单�
 - `A226B-PathMask-<run>`：PathMask 模块包
 - `A226B-verify-logs-<run>`：`build.log`、`feature-verify.txt`、`ccache-stats.txt`
 
-
 ---
 
-## SukiSU 版本固定（`ci/manager-version.txt`）
+## 9. 上游获取（V29 新 builtin 分支）
 
-管理器的 versionCode 已经无法从公开仓库推导：Telegram 渠道的构建来自未公开的 CI 提交，
-公开的 `main`/`builtin` 提交数算不出对应数字。
+V29 内核集成自 SukiSU-Nova 官方 Forgejo 仓库的 `builtin` 分支：
 
-因此每次发版把目标 versionCode 写进 `ci/manager-version.txt`（一行纯数字），
-`ci/build.sh` 在环境变量 `KSU_VERSION_OVERRIDE` 未设置时会读取该文件并传给
-`KernelSU/kernel/Makefile`；显式环境变量仍然优先。
+```bash
+git clone --depth 1 --branch builtin \
+    https://git.zako.shirkneko.top:20004/shirkneko/SukiSU /tmp/sukisu
+# 内核集成分支 = builtin @ 57f6030
+```
 
-GitHub Actions 也支持手动触发时通过 `ksu_version` 输入临时覆盖。
+- 官方仓库：`https://git.zako.shirkneko.top:20004/shirkneko/SukiSU`
+  （GitHub `SukiSU-Nova/SukiSU-Nova` 为镜像/历史）；
+- 本仓库已内置对应源码（`KernelSU/`），上面的 clone 只用于核对上游身份；
+- 管理器由 main 分支 CI 构建（提交数 4118 → versionCode 35114），
+  管理器 APK 与 ksud 需同为 **35114**（`ksud 3.0.0 (uapi: 6)`）。
+
+## 10. SukiSU 版本固定（`ci/manager-version.txt`）
+
+V29 的内核 KSU_VERSION 固定为 **35114**，与管理器 versionCode 一致：
+
+- `ci/manager-version.txt` 写一行纯数字（当前 `35114`）；
+- 未设置环境变量 `KSU_VERSION_OVERRIDE` 时，`ci/build.sh` 读取该文件并传给
+  `KernelSU/kernel/Makefile`；
+- 构建出的完整版本串为 `v3.0.0-r1-<KSU_VERSION>@a22x`（V29 即
+  `v3.0.0-r1-35114@a22x`）；
+- 管理器 versionCode 的推导公式为 `30000 + 上游 main 提交数 + 996`
+  （V29：30000 + 4118 + 996 = 35114），但为保证可复现与基线稳定，发版仍以
+  `ci/manager-version.txt` 固定值为准；
+- 显式环境变量 `KSU_VERSION_OVERRIDE` 仍然优先；GitHub Actions 也支持手动触发时
+  通过 `ksu_version` 输入临时覆盖。
+
+## 11. V29 构建注意事项（新 builtin 分支）
+
+- **unity build**：核心代码编译为单编译单元 `core/init.o`
+  （`KernelSU/kernel/kbuild-config/`），新增核心源文件必须加入 unity 列表，
+  不要按逐文件编译去加 Makefile 规则；
+- **`-std=gnu17`**：unity build 目标通过 `cc-option` 依次尝试
+  `-std=gnu11` / `-std=gnu17` / 更高标准（`kbuild-config/cflags.mk`）；
+  V29 按 gnu17 语义编写，不要改回更低标准；
+- **KPM 关闭**：`# CONFIG_KPM is not set`，`extension/kpm*` 不参与功能路径，
+  管理器扩展中心显示 `NOT_SUPPORTED`；
+- **4.14 ABI 适配点**（升级上游源码时必须保留）：
+  `ksu_su_compat_enabled` 的 `static_key_true`、`ksu_handle_sys_read(fd)` 单参数、
+  app-uid `reboot(0xdeadbeef)` supercall 防护；
+- **SELinux 隐藏**：新引擎在 `KernelSU/kernel/feature/selinux_hide*.c`，
+  与 SUSFS 通过 `CONFIG_KSU_SUSFS_INLINE_HOOK` 协作；V28 引擎只做休眠回滚路径。

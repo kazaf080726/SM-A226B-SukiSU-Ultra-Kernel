@@ -2,10 +2,86 @@
 
 > 中文 | [English](CHANGELOG.en.md)
 
-> ## ⬆ 重大更新（Major Update）：V28 — 2026-11-24
-> **移除 KPM 垫片，用 LKM（main 分支）同款逻辑在内核内实现 SELinux 深度隐藏。**
-> Maple Ultra：ALL CLEAR（SELinux 侧信道项彻底消失）；Hunter 6.72：未发现风险。
-> 详见 [V28](#v28--2026-11-24----重大更新major-update) / [RELEASE-v28](RELEASE-v28.md)。
+> ## ⬆ 重大更新（Major Update）：V29 — 2026-11-29
+> **深度移植上游新 builtin 分支（builtin@57f6030）**：内核集成结构重构（unity build / 新 hook /
+> runtime / preinit / 扩展中心），SELinux 隐藏切换为**上游 builtin 引擎**、V28 引擎休眠保留；
+> SukiSU-Nova 升级 **35114** 并带来**内置 Zygisk（NyaZygisk）**。
+> 实测：Maple Ultra **ALL CLEAR（274/274）**、Hunter 6.72 **高风险 0**、Luna 1.4.4.7 **6/8**。
+> 详见 [V29](#v29--2026-11-29----重大更新major-update) / [RELEASE-v29](RELEASE-v29.md)。
+
+## V29 — 2026-11-29 · ⬆ 重大更新（Major Update）
+
+**主题（重大更新）：把内核集成深度移植到上游新 builtin 分支（builtin@57f6030），跟随管理器 35114 引入内置 Zygisk（NyaZygisk）与内核扩展中心；SELinux 隐藏层切换为上游 builtin 自带引擎，V28 的 in-tree clean-policydb 引擎保留但休眠（回滚路径）。**
+
+### 背景 / 版本
+- 上游仓库迁移到官方 Forgejo：`https://git.zako.shirkneko.top:20004/shirkneko/SukiSU`
+  （GitHub `SukiSU-Nova/SukiSU-Nova` 为镜像/历史）；内核集成分支 = **`builtin@57f6030`**；
+- 管理器 SukiSU-Nova **v3.0.0-r1**（versionCode **35114**，`com.sukisu.nova`），
+  由 main 分支 CI 构建（提交数 4118 → 35114）；
+- 内核 KSU_VERSION **35114**（`ci/manager-version.txt`），完整版本串 `v3.0.0-r1-35114@a22x`；
+  ksud 同步更新为 35114 版（`ksud 3.0.0 (uapi: 6)`）；
+- SUSFS 仍为 **v2.4.0**（4.14 端口，按 v2.4.0 ABI 编写，使用 `CONFIG_KSU_SUSFS_INLINE_HOOK`）；
+  NoMount v2.3.1、PathMask v2.8.3 不变。
+
+### 架构移植（新 builtin 分支）
+- unity build：核心编译为单编译单元 `core/init.o`；
+- 新 `hook/{arm,arm64,lsm}`（替代旧的分散 hook 布局）；
+- `runtime/ksud_integration`、`preinit/`、`extension/`（扩展中心）、`feature/`（新特性）；
+- 4.14 ABI 适配：`ksu_su_compat_enabled` 改为 `static_key_true`（fs/exec.c、fs/open.c、fs/stat.c）；
+  `ksu_handle_sys_read(fd)` 1 参数（fs/read_write.c）；保留 app-uid `reboot(0xdeadbeef)`
+  supercall 防护（`KernelSU/kernel/supercall/supercall.c` 对 uid≥10000 直接返回 `-EINVAL`）。
+
+### SELinux 隐藏引擎更换
+- 实际隐藏改由**上游 builtin 自带引擎**承担：`KernelSU/kernel/feature/selinux_hide.c` /
+  `selinux_hide_arm64.c` / `selinux_hide_susfs.c`（selinuxfs hook + hide list + fake status page，
+  适配 4.14 + SUSFS）；
+- 与 SUSFS 的协作走 `CONFIG_KSU_SUSFS_INLINE_HOOK`，引擎以运行时
+  `transaction_ops.write` / `/validatetrans` 包装接管；
+- `selinux_hide` 特性开关（ID=4）仍由管理器控制；
+- **V28 in-tree clean-policydb 引擎保留但休眠**：`security/selinux/ksu_selinux_hide.h`、
+  `ss/services.c`、`selinuxfs.c`、`hooks.c` 保留树内，`ksu_selinux_hide_active()` 恒返回 false，
+  作为回滚路径，不与新引擎同时生效。
+
+### 移除 / 新增
+- 移除/关闭：KPM 保持 V28 决策（`# CONFIG_KPM is not set`，管理器扩展中心显示
+  **NOT_SUPPORTED**）；
+- 新增：**内置 Zygisk（NyaZygisk）**（`ksud zygisk on/off/status/info/switch/modules/config`，
+  无需 Zygisk Next 模块，管理器「Zygisk 实现」显示 `NyaZygisk`）；
+- 新增：**内核扩展中心**（cpu_spoof / umount_paths / susfs / version_spoof **AVAILABLE**，
+  dynamic_manager **DISABLED**）；
+- 新增：`mount_hide`（feature ID=16，过滤 isolated/app 进程的 mount 视图）、
+  `avc_spoof`（10003）原生支持；
+- 新增命令：`ksud kernel spoof-uname` / `spoof-cpu`；`ksud susfs ...`（sus_path UID filter 等）。
+
+### 修复
+- 启动 panic 修复：首次移植后开机连续两次 panic（① `ksu_add_shit_to_list`：规则下发时
+  hide-list 未初始化；② `ksu_setprocattr_new`：LSM setprocattr 路径）。根因是「保留 V28
+  in-tree 引擎 + 中和新引擎」的混合方案使新引擎只初始化一半；改为**完整启用新上游引擎、
+  V28 引擎休眠**后启动稳定。已保留 V28 boot 备份。
+
+### 实测（SM-A226B，内核 4.14.186-27218697）
+- 管理器 35114：工作中 / Built-in / 版本 35114-6 / 内核完整版本 `v3.0.0-r1-35114@a22x` /
+  SuSFS v2.4.0 (SUSFS Inline Hook) / Zygisk 实现 NyaZygisk；
+- 内置 Zygisk：`fully_active=true`，monitor `zygisk-ptrace64`、daemon `zygiskd64`，
+  zygote injected（64 位），正常服务 duck-toolbox / hma_oss_zygisk / zygisk_lsposed /
+  oh_my_keymint / playintegrityfix；
+- Maple Ultra 3.0.0：**完美 ALL CLEAR，274/274，0 危险 0 可疑（94.7s）**；
+- Hunter 6.72：**高风险 0**（106 项，未评估 4）；
+- Luna 1.4.4.7：**6/8**，不再报「Root环境/发现KernelSU」，唯一提示为用户已安装的检测工具
+  `gr.nikolasspyr.integritycheck`（应用层，不是内核问题）。
+
+### 升级
+1. 先备份 boot（TWRP 或 `dd if=/dev/block/by-name/boot of=/data/local/tmp/boot-v28-backup.img`）；
+2. 刷 V29 AK3 zip 或 `ksud boot-kernel` 方式刷入 Image（产物含 AK3 / Image.gz / SHA256SUMS）；
+3. 覆盖安装管理器 35114 APK（`com.sukisu.nova`），并把 `/data/adb/ksud` 更新到 35114 版
+   （`mv` 旧文件 → 复制新文件 → `chmod 755` → `chcon u:object_r:ksu_file:s0`）；
+4. 管理器确认「版本 35114-6 / NyaZygisk」，`ksud zygisk on` 启用内置 Zygisk；
+5. 验证：`ksud feature list`、`ksud zygisk status`、`ksud extension list`。
+
+### 已知项
+- KPM `NOT_SUPPORTED`（V28 决策延续）；
+- Luna 会标记用户已安装的检测工具应用（应用层，不是内核问题）；
+- Maple / Hunter 条目数会随版本变化（274 / 106），以 ALL CLEAR / 0 高危为准。
 
 ## V28 — 2026-11-24 · ⬆ 重大更新（Major Update）
 

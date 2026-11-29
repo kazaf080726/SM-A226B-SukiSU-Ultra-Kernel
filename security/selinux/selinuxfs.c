@@ -220,7 +220,45 @@ static const struct file_operations sel_handle_unknown_ops = {
 };
 
 #ifdef CONFIG_KSU
-extern struct page *ksu_selinux_hide_status_page(void);
+/*
+ * A226B V28 engine: app processes must see the stock status page
+ * (version 1, sequence 0, policyload 0) even though the kernel applied the
+ * KernelSU policy patch and bumped the counters.  Root and policy managers
+ * keep the real page.
+ */
+static struct page *ksu_hide_fake_status;
+extern bool ksu_selinux_hide_enabled;
+
+struct page *ksu_selinux_hide_status_page(void)
+{
+	struct page *page;
+	struct selinux_kernel_status *status;
+
+	if (!READ_ONCE(ksu_selinux_hide_enabled))
+		return NULL;
+	if (__kuid_val(current_uid()) < 10000)
+		return NULL;
+
+	page = READ_ONCE(ksu_hide_fake_status);
+	if (page)
+		return page;
+
+	page = alloc_page(GFP_KERNEL | __GFP_ZERO);
+	if (!page)
+		return NULL;
+
+	status = page_address(page);
+	status->version = SELINUX_KERNEL_STATUS_VERSION;
+	status->sequence = 0;
+	status->enforcing = 1;
+	status->policyload = 0;
+	status->deny_unknown = 1;
+
+	if (cmpxchg(&ksu_hide_fake_status, NULL, page))
+		__free_page(page);
+
+	return READ_ONCE(ksu_hide_fake_status);
+}
 #endif
 
 static int sel_open_handle_status(struct inode *inode, struct file *filp)

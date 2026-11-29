@@ -5,16 +5,15 @@
 This is a **Linux 4.14.186 kernel integration repository for the Samsung Galaxy A22 5G
 (SM-A226B)**, free and public, buildable by anyone. Most files come from Samsung's
 official open-source kernel release; the rest are build scripts, configuration,
-porting code, the in-house 4.14 SELinux hiding engine and documentation added by
-this project.
+porting code and documentation added by this project.
 
 ## License overview
 
 | Part | License | Source |
 |---|---|---|
 | Samsung 4.14.186 kernel source | GPL-2.0 | Samsung Open Source Release Center |
-| This project's scripts, README, patches, 4.14 SELinux hiding engine | GPL-2.0 | this repository |
-| SukiSU-Nova (kernel part, formerly SukiSU-Ultra) | GPL-2.0 | https://github.com/SukiSU-Ultra/SukiSU-Ultra |
+| This project's scripts, README, patches, SELinux hiding adaptation | GPL-2.0 | this repository |
+| SukiSU-Nova (kernel + manager, formerly SukiSU-Ultra) | GPL-2.0 | Forgejo: https://git.zako.shirkneko.top:20004/shirkneko/SukiSU (`builtin@57f6030` / manager 35114; GitHub `SukiSU-Nova/SukiSU-Nova` is a mirror/historical) |
 | SUSFS v2.4.0 | GPL-2.0 | https://gitlab.com/simonpunk/susfs4ksu |
 | NoMount v2.3.1 (kernel part) | GPL-2.0 | https://github.com/maxsteeel/nomount |
 | NoMount metamodule/WebUI | GPL-3.0 | same, not shipped here |
@@ -26,12 +25,20 @@ source; upstream components remain under the LICENSE of their own repositories.
 
 ## Notes
 
-- Since V28, **KPM / selinux_hook / KPatch-Next / kpimg have all been removed**.
-  SELinux hiding is now this project's own 4.14 in-kernel engine
-  (`security/selinux/ksu_selinux_hide.h` + `ss/services.c` + `selinuxfs.c` +
-  `hooks.c`), sharing the same logic as the LKM (main branch) `selinux_hide.c`;
-- PathMask explicitly states that it must not be used to bypass game anti-cheat;
-  follow its upstream disclaimer.
+- Since V28, **KPM / selinux_hook / KPatch-Next / kpimg have all been removed**, and V29 keeps
+  them removed/disabled (kernel `# CONFIG_KPM is not set`; the manager extension center shows
+  `NOT_SUPPORTED`);
+- the V28 in-house 4.14 SELinux hiding engine (`security/selinux/ksu_selinux_hide.h` +
+  `ss/services.c` + `selinuxfs.c` + `hooks.c`) is **kept in the tree but dormant**:
+  `ksu_selinux_hide_active()` always returns false and it only serves as a rollback path;
+- since V29 the actual SELinux hiding is provided by the **engine shipped with the upstream
+  builtin branch** (`KernelSU/kernel/feature/selinux_hide*.c`: selinuxfs hooks + hide list +
+  fake status, adapted to 4.14 + SUSFS), which is provided by upstream SukiSU-Nova under
+  GPL-2.0;
+- the V29 **built-in Zygisk (NyaZygisk)** is provided by the SukiSU-Nova manager 35114 / ksud;
+  no third-party module such as Zygisk Next is needed;
+- PathMask explicitly states that it must not be used to bypass game anti-cheat; follow its
+  upstream disclaimer.
 
 ## Free distribution
 

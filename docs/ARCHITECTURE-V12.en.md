@@ -542,3 +542,83 @@ diff -rq /tmp/n/kernel/src /home/kazaf/a226b/gh-repo/NoMount/kernel/src   # expe
 | `docs/README-V12.md` | does not exist; the repo `docs/` only has BUILD/FEATURES/CHANGELOG | A |
 | the repo has `ksu-module/` | does not exist (`ls` reports No such file) | A |
 | `KernelSU` is a submodule | it is not: a normal directory committed directly into the repository | A |
+
+## V29 architecture changes
+
+> This section was written for V29 (2026-11-29) and records the architecture-level changes
+> relative to the V12/V13 audit baseline; the V12 content above is kept unchanged as
+> historical material.
+
+### 1. Kernel integration branch migration
+
+- Old: `builtin@4bec532d` (the SukiSU-Nova builtin branch used by V14–V28);
+- New: upstream **`builtin@57f6030`** (official Forgejo:
+  `https://git.zako.shirkneko.top:20004/shirkneko/SukiSU`);
+- new branch layout:
+  - `core/`: unity build, the core is compiled as a single translation unit `core/init.o`;
+  - `hook/{arm,arm64,lsm}`: new hook layout split by architecture / LSM;
+  - `runtime/ksud_integration`: the kernel/ksud integration runtime;
+  - `preinit/`: the preinit stage;
+  - `extension/`: the extension center (cpu_spoof / umount_paths / susfs / version_spoof /
+    dynamic_manager / kpm);
+  - `feature/`: new features (selinux_hide / mount_hide / avc_spoof / adb_root /
+    kernel_umount / sucompat, etc.);
+  - `policy/`, `infra/`, `supercall/`, `manager/`, `selinux/`, etc.: pre-existing upstream
+    subsystems.
+
+### 2. SELinux hiding engine switch
+
+- Active in V29: the engine shipped with the upstream builtin branch,
+  `KernelSU/kernel/feature/selinux_hide.c` / `selinux_hide_arm64.c` /
+  `selinux_hide_susfs.c`:
+  - selinuxfs hooks: `sel_open_handle_status`, `write_op[SEL_ACCESS/SEL_CONTEXT]`,
+    `/validatetrans`, etc.;
+  - hide list: hiding rules are dispatched by the manager / ksud;
+  - fake status page: app-side fake status page (`sequence=0` / `policyload=0` on 4.14);
+  - SUSFS cooperation: on 4.14 the path goes through
+    `CONFIG_KSU_SUSFS_INLINE_HOOK`; `selinux_hide_susfs.c` wraps
+    `transaction_ops.write` / `/validatetrans` at runtime instead of rewriting the sources
+    owned by SUSFS;
+- V28 in-tree clean-policydb engine (kept, dormant):
+  - `security/selinux/ksu_selinux_hide.h`, `ss/services.c` (clean policydb snapshot +
+    `context_to_sid` / `sid_to_context` / `compute_av`), `selinuxfs.c`, `hooks.c`;
+  - `ksu_selinux_hide_active()` always returns false; it is the rollback path;
+  - the two engines never run at the same time.
+
+### 3. 4.14 ABI adaptation points (new builtin branch)
+
+| Adaptation | Location | Notes |
+|---|---|---|
+| `ksu_su_compat_enabled` → `static_key_true` | `fs/exec.c`, `fs/open.c`, `fs/stat.c` | 4.14 has no static_call; call sites use `static_branch_likely()` |
+| `ksu_handle_sys_read(fd)` takes one argument | `fs/read_write.c` | the upstream multi-argument version does not fit 4.14 |
+| app-uid supercall guard | `KernelSU/kernel/supercall/supercall.c` | `reboot(0xdeadbeef)` from `uid >= 10000` returns `-EINVAL` directly (introduced in V28, kept in V29) |
+
+### 4. Feature surface changes
+
+- new **built-in Zygisk (NyaZygisk)**: implemented on the manager 35114 / ksud side; the
+  kernel already supports what injection needs, so no Zygisk Next module is required;
+- new **kernel extension center**: KPM is **off** (`# CONFIG_KPM is not set`; the manager
+  shows `NOT_SUPPORTED`), while cpu_spoof / umount_paths / susfs / version_spoof are
+  available and dynamic_manager is DISABLED;
+- new native `mount_hide` (feature ID=16) and `avc_spoof` (ID=10003);
+- new commands: `ksud zygisk ...`, `ksud kernel spoof-uname/spoof-cpu`, `ksud susfs ...`.
+
+### 5. Boot stability incident and fix
+
+- after the first port the device panicked twice in a row at boot: ① `ksu_add_shit_to_list`
+  (the hide list was not initialized when rules were dispatched); ② `ksu_setprocattr_new`
+  (the LSM setprocattr path);
+- root cause: the hybrid approach of "keeping the V28 in-tree engine + neutering the new
+  engine" left the new engine only half-initialized;
+- fix: fully enable the new upstream engine and keep the V28 engine dormant; the V28 boot
+  backup is kept at `/data/local/tmp/boot-v28-backup.img` (restore with TWRP `dd` to
+  `/dev/block/by-name/boot`).
+
+### 6. Fact-level notes
+
+- the new builtin branch layout, the SELinux engine ownership, the 4.14 ABI adaptation
+  points and the KPM state in this section are all verified against the V29 source and on a
+  real device (grade A);
+- the V12 audit content (47-file list, KPM 12 hook points, etc.) remains historical fact for
+  the V12/V13 time point and no longer matches the V29 source; cite it with the version
+  noted.

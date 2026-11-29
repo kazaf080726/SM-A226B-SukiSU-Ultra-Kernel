@@ -3803,16 +3803,13 @@ bool ksu_selinux_hide_policy_ready(void)
 
 bool ksu_selinux_hide_active(void)
 {
-	if (!READ_ONCE(ksu_selinux_hide_enabled))
-		return false;
-	if (__kuid_val(current_uid()) < 10000)
-		return false;
-	if (!ksu_selinux_hide_policy_ready()) {
-		pr_info_ratelimited("ksu_selinux_hide: clean policy not ready (uid=%d)\n",
-				    __kuid_val(current_uid()));
-		return false;
-	}
-	return true;
+	/*
+	 * A226B V29: the upstream SukiSU-Nova builtin engine
+	 * (KernelSU/kernel/feature/selinux_hide*.c) owns SELinux hiding.
+	 * The V28 in-tree clean-policy engine is kept compiled as a rollback
+	 * path but stays dormant so the two implementations never fight.
+	 */
+	return false;
 }
 
 int ksu_selinux_hide_capture_clean_policy(void)
